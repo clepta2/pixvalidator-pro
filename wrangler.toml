@@ -1,10 +1,31 @@
+# Equivalente ao Worker vivo v13 (317e87bd-3721-4245-9499-af1e8e5f8674,
+# deployment c7db4404-92ac-499d-824e-a725d5bfa241 a 100%).
+# Nao publicar do repo sem o checklist de docs/wrangler-vivo-v13.md:
+# merge so apos o PR #2, confirmacao de Workers Builds/CI e limpeza
+# dos assets. Nenhum deploy foi feito por este lote.
 name = "pixvalidator-pro-api"
 main = "worker.js"
 compatibility_date = "2026-10-01"
+compatibility_flags = []
 workers_dev = true
+preview_urls = true
+logpush = false
 
 [observability]
 enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
 
 [vars]
 SERVICE_NAME = "PixValidator Pro API"
