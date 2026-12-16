@@ -7,12 +7,14 @@
  */
 
 import { PixValidatorPro } from './pixvalidator-pro.js';
-import { STYLES_CSS, HTML_INDEX, OZPRO_MARK_SVG } from './site-assets.js';
+import { STYLES_CSS, HTML_INDEX, OZPRO_MARK_SVG as PIXVALIDATOR_MARK_SVG } from './site-assets.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key',
+  'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, Allow',
+  'Referrer-Policy': 'no-referrer',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff'
@@ -88,6 +90,20 @@ function jsonError(status, error, extra) {
 
 export default {
   async fetch(request, env, ctx) {
+    const res = await this.fetchInner(request, env, ctx);
+    const h = new Headers(res.headers);
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const clean = (request.headers.get('Authorization') || request.headers.get('x-api-key') || '').replace(/^Bearer\s+/i, '').trim();
+    const max = isValidApiKey(clean, env) ? 300 : 60;
+    const e = ipBuckets.get(ip);
+    const alive = e && Date.now() <= e.resetAt;
+    h.set('X-RateLimit-Limit', String(max));
+    h.set('X-RateLimit-Remaining', String(alive ? Math.max(0, max - e.count) : max));
+    h.set('X-RateLimit-Reset', String(Math.ceil((alive ? e.resetAt : Date.now() + 60000) / 1000)));
+    if (res.status === 429 && !h.get('Retry-After')) h.set('Retry-After', '60');
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+  },
+  async fetchInner(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
     const wantsJson = url.searchParams.get('format') === 'json' ||
@@ -105,7 +121,7 @@ export default {
         error: 'Método não permitido. Esta API opera estritamente com requisições GET e POST.'
       }), {
         status: 405,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, Allow: 'GET, POST, OPTIONS' }
       });
     }
 
@@ -137,6 +153,13 @@ export default {
     }
 
     if (url.search.length > 4096) return jsonError(414, 'Query string muito longa.');
+    const SENSITIVE_PATHS = ['/api/pix/decodificar', '/api/decodificar', '/api/pix/validar', '/api/validar', '/api/pix/gerar', '/api/gerar', '/api/pix/copia-e-cola', '/api/pix/gerar-qrcode', '/api/pix/chave', '/api/chave', '/api/pix/validar-chave', '/api/pix/extrair', '/api/extrair', '/api/pix/validar-lote', '/api/pix/lote'];
+    if (request.method === 'GET' && SENSITIVE_PATHS.includes(path)) {
+      return new Response(JSON.stringify({ ok: false, code: 'use_post', error: 'Use POST com JSON no corpo; chave/codigo Pix nao vai na URL (GET recusado).' }), {
+        status: 405,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, Allow: 'POST, OPTIONS' }
+      });
+    }
 
     let bodyJson = null;
     if (request.method === 'POST') {
@@ -145,8 +168,8 @@ export default {
       bodyJson = parsed.json;
     }
 
-    // ── ROTA: ARQUIVOS ESTÁTICOS DO SITE PRÓPRIO (TEMPLATE PONTE API MARKETPLACE) ──
-    if (path === '/styles.css' || path === '/ponte-suite.css') {
+    // Rota: arquivos estaticos da pagina da API
+    if (path === '/styles.css') {
       return new Response(STYLES_CSS, {
         headers: {
           ...CORS_HEADERS,
@@ -156,8 +179,8 @@ export default {
       });
     }
 
-    if (path === '/brand/ozpro-mark.svg') {
-      return new Response(OZPRO_MARK_SVG, {
+    if (path === '/brand/pixvalidator-mark.svg') {
+      return new Response(PIXVALIDATOR_MARK_SVG, {
         headers: {
           ...CORS_HEADERS,
           'Content-Type': 'image/svg+xml; charset=utf-8',
@@ -195,11 +218,13 @@ export default {
           cluster: 'Cloudflare Edge Anycast',
           version: env?.API_VERSION || '1.0.0',
           padrao: 'Manual de Iniciação do Pix Bacen / EMVCo MPM',
+          semChave: true,
+          limite: '60 req/min por IP sem chave; chave falsa nao eleva',
           rotas: {
-            decodificar: 'POST /api/pix/decodificar ou GET /api/pix/decodificar?codigo=...',
-            validar: 'GET /api/pix/validar?codigo=...',
-            gerar: 'POST /api/pix/gerar ou GET /api/pix/gerar?chave=...&nome=...&valor=...',
-            validarChave: 'GET /api/pix/chave?chave=...',
+            decodificar: 'POST /api/pix/decodificar {codigo}',
+            validar: 'POST /api/pix/validar {codigo}',
+            gerar: 'POST /api/pix/gerar {chave,nome,cidade,valor}',
+            validarChave: 'POST /api/pix/chave {chave}',
             validarLote: 'POST /api/pix/validar-lote (até 50 itens Pro ou 5 gratuitos)',
             extrairTexto: 'POST /api/pix/extrair'
           },
@@ -392,7 +417,7 @@ export default {
 
     // 9. Validação Isolada de Chave Pix (/api/pix/chave ou /api/chave)
     if (path === '/api/pix/chave' || path === '/api/chave' || path === '/api/pix/validar-chave') {
-      const chave = url.searchParams.get('chave') || url.searchParams.get('valor') || '';
+      const chave = (bodyJson && (bodyJson.chave || bodyJson.valor)) || '';
       if (chave.length > 256) return jsonError(413, 'Chave excede 256 caracteres.');
       const resChave = PixValidatorPro.validarChave(chave);
       const statusHttp = resChave.valido ? 200 : 400;
@@ -432,9 +457,9 @@ export default {
       error: 'Endpoint não encontrado.',
       rotasDisponiveis: [
         'POST /api/pix/decodificar',
-        'GET /api/pix/validar?codigo=...',
+        'POST /api/pix/validar',
         'POST /api/pix/gerar',
-        'GET /api/pix/chave?chave=...',
+        'POST /api/pix/chave',
         'POST /api/pix/extrair',
         'GET /health'
       ]

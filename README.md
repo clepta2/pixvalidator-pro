@@ -82,10 +82,12 @@ curl -X POST "https://pixvalidator-pro-api.pixvalidator.workers.dev/api/pix/gera
     "txid": "PEDIDO1029"
   }'
 
-# Validação isolada de chave
-curl -X GET "https://pixvalidator-pro-api.pixvalidator.workers.dev/api/pix/chave?chave=52998224725"
+# Validação isolada de chave (POST; chave nao vai na URL)
+curl -X POST "https://pixvalidator-pro-api.pixvalidator.workers.dev/api/pix/chave" \
+  -H "Content-Type: application/json" \
+  -d '{"chave": "teste@exemplo.com"}'
 
-# Validação em lote (Batch) de Chaves — até 50 chaves Pro ou 5 gratuitas
+# Validação em lote (Batch) de Chaves — até 5 itens sem chave
 curl -X POST "https://pixvalidator-pro-api.pixvalidator.workers.dev/api/pix/validar-lote" \
   -H "Content-Type: application/json" \
   -d '{"chaves": ["clepta2@gmail.com", "52998224725", "+5511987654321"]}'
@@ -93,12 +95,29 @@ curl -X POST "https://pixvalidator-pro-api.pixvalidator.workers.dev/api/pix/vali
 
 ---
 
-## 🛡️ Rate Limiting & Proteção de Cotas
+## 🛡️ Acesso e limites (antiabuso)
 
-- **Plano Gratuito:** até 60 req/min por isolate de borda.
-- **Plano Pro / Enterprise (`x-api-key`):** até 300 req/min.
-- Para processamento em volume (conciliação bancária/checkouts massivos), utilize a rota de lote (`/api/pix/validar-lote`) para validar até 50 itens por chamada.
-- O contador em memória do Worker é local por isolate e não representa uma cota diária global centralizada.
+**Sem chave de API:** nenhuma chave é exigida para usar a API pública
+(`https://pixvalidator-pro-api.pixvalidator.workers.dev`) e chave falsa/inventada
+não eleva limite nenhum. Elevação (300 req/min, lote até 50) só existe se o
+operador configurar um secret `API_KEY`/`PRO_KEY` no Worker — hoje não há secret
+configurado no vivo, então vale o teto público para todo mundo.
+
+- Limite público: **60 req/min por IP** (contador em memória por isolate), lote
+  de até **5 itens**, corpo POST até 64 KB (413), query até 4 KB (414).
+- Toda resposta traz `X-RateLimit-Limit/Remaining/Reset` (expostos no CORS);
+  429 traz `Retry-After`; método errado retorna `405` com `Allow`.
+- Rotas com chave/código Pix são **só POST** com JSON no corpo
+  (`decodificar`, `validar`, `gerar`, `chave`, `extrair`, `validar-lote`):
+  GET nessas rotas retorna 405 — chave e código não vão na URL.
+- A API valida/gera a string EMVCo estática; **não cria cobrança**, não registra
+  nada em banco/PSP e não confirma pagamento.
+
+> Estado em 2026-12-15: raiz pública sem resíduo Ponte/OZPro, headers de cota em
+> toda resposta e GET sensível recusado, publicados no Worker vivo. Os assets da
+> página neste repo (`site-assets.js`, `index.html`) ainda não foram
+> sincronizados com o vivo — não publique a partir do repo sem tratá-los
+> (ver `docs/sync-vivo-v13.md`).
 
 ---
 
