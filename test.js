@@ -117,3 +117,26 @@ console.assert(resMetodo.status === 405, 'GET deve retornar 405');
 console.log('✅ Método incorreto rejeitado');
 
 console.log('\n🎉 TODOS OS TESTES UNITÁRIOS DO PIXVALIDATOR PRO PASSARAM COM SUCESSO!');
+
+// --- Worker HTTP: antiabuso sem chave, POST sensivel, headers de cota ---
+
+{
+  const req = (path, opt = {}) => worker.fetch(new Request('https://x' + path, { ...opt, headers: { 'CF-Connecting-IP': '1.2.3.4', 'Content-Type': 'application/json', ...(opt.headers || {}) } }), {}, {});
+  let r = await req('/api/pix/chave?chave=teste@exemplo.com');
+  console.assert(r.status === 405 && r.headers.get('allow') === 'POST, OPTIONS', 'GET chave recusado com Allow');
+  console.assert(r.headers.get('x-ratelimit-limit') === '60', 'header de cota no 405');
+  r = await req('/api/pix/chave', { method: 'POST', body: JSON.stringify({ chave: 'teste@exemplo.com' }) });
+  let j = await r.json();
+  console.assert(r.status === 200 && j.valido === true, 'POST chave valida');
+  console.assert((r.headers.get('access-control-expose-headers') || '').includes('X-RateLimit-Limit'), 'cota exposta no CORS');
+  r = await req('/api/pix/chave', { method: 'POST', headers: { 'x-api-key': 'falsa123456789012345' }, body: JSON.stringify({ chave: 'teste@exemplo.com' }) });
+  console.assert(r.headers.get('x-ratelimit-limit') === '60', 'chave falsa nao eleva');
+  for (const m of ['PUT', 'DELETE']) {
+    r = await req('/api/pix/chave', { method: m });
+    console.assert(r.status === 405 && r.headers.get('allow'), m + ' 405 com Allow');
+  }
+  r = await req('/?format=json');
+  j = await r.json();
+  console.assert(j.semChave === true && /POST/.test(j.rotas.validarChave), 'raiz anuncia sem chave + POST');
+  console.log('Worker pix: POST sensivel + headers de cota OK');
+}
